@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Manga Panel Editor</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; height: 100vh; display: flex; }
+        
+        #sidebar { width: 350px; background: #f8f9fa; border-right: 1px solid #e9ecef; display: flex; flex-direction: column; }
+        #sidebar-header { padding: 20px; border-bottom: 1px solid #e9ecef; }
+        #panels-list { flex: 1; padding: 15px; overflow-y: auto; }
+        #editor-controls { padding: 15px; border-top: 1px solid #e9ecef; background: white; }
+        
+        .panel-item { 
+            padding: 12px; margin-bottom: 8px; border-radius: 8px; cursor: pointer;
+            border: 1px solid #dee2e6; background: white; transition: all 0.2s;
+        }
+        .panel-item:hover { border-color: #007bff; }
+        .panel-item.active { background: #007bff; color: white; border-color: #007bff; }
+        
+        #main { flex: 1; display: flex; flex-direction: column; }
+        #canvas-container { flex: 1; display: flex; align-items: center; justify-content: center; background: #f1f3f4; }
+        #canvas { max-width: 95%; max-height: 95%; border: 2px solid #333; background: white; cursor: crosshair; }
+        
+        #dialogue-editor { resize: vertical; min-height: 80px; width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
+        
+        .btn { 
+            padding: 10px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
+            background: #007bff; color: white; margin-right: 8px; margin-top: 8px;
+        }
+        .btn:hover { background: #0056b3; }
+        .btn-success { background: #28a745; }
+        .btn-success:hover { background: #1e7e34; }
+        
+        h3, h4 { color: #333; margin-bottom: 10px; }
+        .status { padding: 10px; background: #d1ecf1; border: 1px solid #b6d4da; border-radius: 4px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+    <div id="sidebar">
+        <div id="sidebar-header">
+            <h3> Panel Editor</h3>
+            <div class="status" id="status">Ready to edit panels</div>
+        </div>
+        
+        <div id="panels-list">
+            <h4> Available Panels</h4>
+            <div id="panels"></div>
+        </div>
+        
+        <div id="editor-controls">
+            <h4> Edit Dialogue</h4>
+            <textarea id="dialogue-editor" placeholder="Format: Speaker: Dialogue text"></textarea>
+            <div>
+                <button class="btn" id="btn-apply">Apply Changes</button>
+                <button class="btn btn-success" id="btn-save">Save Panel</button>
+            </div>
+        </div>
+    </div>
+    
+    <div id="main">
+        <div id="canvas-container">
+            <canvas id="canvas"></canvas>
+        </div>
+    </div>
+
+    <script>
+        class MangaEditor {
+            constructor() {
+                this.panels = {};
+                this.currentPanelId = null;
+                this.currentImage = null;
+                this.isDragging = false;
+                this.dragIndex = -1;
+                
+                this.initElements();
+                this.bindEvents();
+                this.loadPanels();
+            }
+            
+            initElements() {
+                this.panelsDiv = document.getElementById('panels');
+                this.canvas = document.getElementById('canvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.dialogueEditor = document.getElementById('dialogue-editor');
+                this.btnApply = document.getElementById('btn-apply');
+                this.btnSave = document.getElementById('btn-save');
+                this.status = document.getElementById('status');
+            }
+            
+            bindEvents() {
+                this.btnApply.addEventListener('click', () => this.applyChanges());
+                this.btnSave.addEventListener('click', () => this.savePanel());
+                
+                this.canvas.addEventListener('mousedown', (e) => this.onMouseDown(e));
+                this.canvas.addEventListener('mousemove', (e) => this.onMouseMove(e));
+                this.canvas.addEventListener('mouseup', (e) => this.onMouseUp(e));
+            }
+            
+            async loadPanels() {
+                try {
+                    this.setStatus('Loading panels...', 'info');
+                    const response = await fetch('/panels');
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        this.panels = data.data.panels;
+                        this.renderPanelsList();
+                        this.setStatus(`Loaded ${Object.keys(this.panels).length} panels`, 'success');
+                    } else {
+                        this.setStatus('Error loading panels: ' + data.error, 'error');
+                    }
+                } catch (error) {
+                    this.setStatus('Failed to load panels: ' + error.message, 'error');
+                }
+            }
+            
+            renderPanelsList() {
+                this.panelsDiv.innerHTML = '';
+                
+                Object.keys(this.panels).forEach(panelId => {
+                    const panel = this.panels[panelId];
+                    const div = document.createElement('div');
+                    div.className = 'panel-item' + (this.currentPanelId === panelId ? ' active' : '');
+                    div.innerHTML = `
+                        <div><strong>Panel #${panelId}</strong></div>
+                        <div style="font-size: 12px; color: #666; margin-top: 4px;">
+                            ${panel.characters?.join(', ') || 'No characters'}
+                        </div>
+                    `;
+                    div.onclick = () => this.selectPanel(panelId);
+                    this.panelsDiv.appendChild(div);
+                });
+            }
+            
+            async selectPanel(panelId) {
+                try {
+                    this.currentPanelId = panelId;
+                    this.renderPanelsList();
+                    
+                    const panel = this.panels[panelId];
+                    this.setStatus(`Loading panel ${panelId}...`, 'info');
+                    
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    img.onload = () => {
+                        this.currentImage = img;
+                        this.canvas.width = img.width;
+                        this.canvas.height = img.height;
+                        this.redraw();
+                        this.setStatus(`Panel ${panelId} loaded`, 'success');
+                    };
+                    img.onerror = () => {
+                        this.setStatus(`Failed to load image for panel ${panelId}`, 'error');
+                    };
+                    img.src = panel.image_path + '?t=' + Date.now();
+                    
+                    if (panel.dialogues && panel.dialogues.length > 0) {
+                        const firstDialogue = panel.dialogues[0];
+                        this.dialogueEditor.value = firstDialogue.speaker ? 
+                            `${firstDialogue.speaker}: ${firstDialogue.text}` : firstDialogue.text;
+                    } else {
+                        this.dialogueEditor.value = '';
+                    }
+                    
+                } catch (error) {
+                    this.setStatus('Error selecting panel: ' + error.message, 'error');
+                }
+            }
+            
+            redraw() {
+                if (!this.currentImage) return;
+                
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+                this.ctx.drawImage(this.currentImage, 0, 0);
+                
+                const panel = this.panels[this.currentPanelId];
+                if (!panel || !panel.dialogues) return;
+                
+                panel.dialogues.forEach((dialogue, index) => {
+                    const positions = panel.positions || [];
+                    const x = positions[index] ? positions[index][0] : 20;
+                    const y = positions[index] ? positions[index][1] : 20 + index * 30;
+                    
+                    const text = dialogue.speaker ? 
+                        `${dialogue.speaker}: ${dialogue.text}` : dialogue.text;
+                    
+                    this.ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+                    this.ctx.fillRect(x - 5, y - 15, Math.min(400, text.length * 8), 25);
+                    
+                    this.ctx.strokeStyle = '#000';
+                    this.ctx.lineWidth = 1;
+                    this.ctx.strokeRect(x - 5, y - 15, Math.min(400, text.length * 8), 25);
+                    
+                    this.ctx.fillStyle = '#000';
+                    this.ctx.font = '14px Arial';
+                    this.ctx.fillText(text.substring(0, 50), x, y);
+                });
+            }
+            
+            onMouseDown(e) {
+                const panel = this.panels[this.currentPanelId];
+                if (!panel || !panel.dialogues) return;
+                
+                const rect = this.canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                
+                panel.dialogues.forEach((dialogue, index) => {
+                    const positions = panel.positions || [];
+                    const boxX = positions[index] ? positions[index][0] : 20;
+                    const boxY = positions[index] ? positions[index][1] : 20 + index * 30;
+                    
+                    const text = dialogue.speaker ? 
+                        `${dialogue.speaker}: ${dialogue.text}` : dialogue.text;
+                    const boxWidth = Math.min(400, text.length * 8);
+                    
+                    if (x >= boxX - 5 && x <= boxX + boxWidth && 
+                        y >= boxY - 15 && y <= boxY + 10) {
+                        this.isDragging = true;
+                        this.dragIndex = index;
+                        this.canvas.style.cursor = 'grabbing';
+                    }
+                });
+            }
+            
+            onMouseMove(e) {
+                if (!this.isDragging || this.dragIndex === -1) return;
+                
+                const rect = this.canvas.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                
+                const panel = this.panels[this.currentPanelId];
+                if (!panel.positions) panel.positions = [];
+                
+                panel.positions[this.dragIndex] = [x, y];
+                this.redraw();
+            }
+            
+            onMouseUp(e) {
+                this.isDragging = false;
+                this.dragIndex = -1;
+                this.canvas.style.cursor = 'crosshair';
+            }
+            
+            applyChanges() {
+                if (!this.currentPanelId) {
+                    this.setStatus('No panel selected', 'error');
+                    return;
+                }
+                
+                const panel = this.panels[this.currentPanelId];
+                const text = this.dialogueEditor.value.trim();
+                
+                if (!text) {
+                    this.setStatus('No dialogue text entered', 'error');
+                    return;
+                }
+                
+                let speaker = '';
+                let dialogue = text;
+                
+                if (text.includes(':')) {
+                    const parts = text.split(':');
+                    speaker = parts[0].trim();
+                    dialogue = parts.slice(1).join(':').trim();
+                }
+                
+                if (!panel.dialogues) panel.dialogues = [];
+                
+                if (panel.dialogues.length > 0) {
+                    panel.dialogues[0] = { speaker, text: dialogue };
+                } else {
+                    panel.dialogues.push({ speaker, text: dialogue });
+                }
+                
+                this.redraw();
+                this.setStatus('Changes applied locally', 'success');
+            }
+            
+            async savePanel() {
+                if (!this.currentPanelId) {
+                    this.setStatus('No panel selected', 'error');
+                    return;
+                }
+                
+                try {
+                    this.setStatus('Saving panel...', 'info');
+                    
+                    const panel = this.panels[this.currentPanelId];
+                    const response = await fetch(`/panel/${this.currentPanelId}`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            dialogues: panel.dialogues || [],
+                            positions: panel.positions || []
+                        })
+                    });
+                    
+                    const data = await response.json();
+                    
+                    if (data.success) {
+                        this.setStatus('Panel saved successfully!', 'success');
+                        await this.selectPanel(this.currentPanelId);
+                    } else {
+                        this.setStatus('Save failed: ' + data.error, 'error');
+                    }
+                } catch (error) {
+                    this.setStatus('Save error: ' + error.message, 'error');
+                }
+            }
+            
+            setStatus(message, type = 'info') {
+                this.status.textContent = message;
+                this.status.className = 'status';
+                
+                if (type === 'error') {
+                    this.status.style.background = '#f8d7da';
+                    this.status.style.borderColor = '#f5c6cb';
+                    this.status.style.color = '#721c24';
+                } else if (type === 'success') {
+                    this.status.style.background = '#d4edda';
+                    this.status.style.borderColor = '#c3e6cb';
+                    this.status.style.color = '#155724';
+                } else {
+                    this.status.style.background = '#d1ecf1';
+                    this.status.style.borderColor = '#b6d4da';
+                    this.status.style.color = '#0c5460';
+                }
+            }
+        }
+        
+        document.addEventListener('DOMContentLoaded', () => {
+            new MangaEditor();
+        });
+    </script>
+</body>
+</html>
